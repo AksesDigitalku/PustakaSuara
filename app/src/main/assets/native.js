@@ -3,7 +3,12 @@ const baseSet=setBook;
 setBook=(l,n)=>{sent=false;baseSet(l,n)};
 loadVoices=()=>{
   const list=JSON.parse(Android.voices(lang));
-  $('voice').replaceChildren(...list.map(n=>new Option(n,n)));
+  $('voice').replaceChildren(...list.map((n,k)=>{
+    const cc=(n.split('-')[1]||'').toUpperCase();
+    const negara={ID:'Indonesia',US:'Amerika',GB:'Inggris',AU:'Australia',IN:'India',NG:'Nigeria'}[cc]||cc;
+    const jenis=n.includes('network')?'online':n.endsWith('language')?'standar':'offline';
+    return new Option('Suara '+(k+1)+' · '+negara+' ('+jenis+')',n);
+  }));
   if(!list.length)$('voice').add(new Option('Suara bawaan',''));
   const s=store.get('voice-'+lang);if(list.includes(s))$('voice').value=s;
 };
