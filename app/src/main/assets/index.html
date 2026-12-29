@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pustaka Suara</title>
+<meta name="claude:search" content="Pemutar audiobook untuk membaca nyaring file EPUB, PDF, DOCX dan teks dengan suara bahasa Indonesia atau Inggris. Pengguna membuka file, memilih suara dan kecepatan, lalu mendengarkan sambil kalimat disorot. Tampilan biru tua dan hitam.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Manrope:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#000;--panel:#071126;--line:#17336b;--blue:#2f6bff;--ice:#a9c4ff;--text:#e8eefc;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 Manrope,system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:20px 16px 250px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding-bottom:14px}
+h1{font:600 24px Fraunces,Georgia,serif;margin:0}
+.sig{font:400 11px Fraunces,Georgia,serif;letter-spacing:.18em;color:var(--ice);border:1px solid var(--line);padding:4px 9px;border-radius:2px;white-space:nowrap}
+button,select,.open{font:600 14px Manrope,system-ui,sans-serif;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 12px;cursor:pointer;max-width:100%;min-width:0}
+:focus-visible,.open:focus-within{outline:2px solid var(--ice);outline-offset:2px}
+.top{display:flex;gap:10px;margin:16px 0;flex-wrap:wrap}
+.open{background:var(--blue);border-color:var(--blue);position:relative}
+.open input{position:absolute;opacity:0;width:1px;height:1px}
+#chap{flex:1}
+#msg{color:var(--ice);margin:0 0 12px;min-height:22px}
+#page{font:400 19px/1.8 Fraunces,Georgia,serif}
+#page span{cursor:pointer;border-radius:3px}
+#page span.on{background:#123a9c;box-shadow:0 0 0 3px #123a9c}
+footer{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(#0a1a3f,#030813);border-top:1px solid var(--blue);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+.bar{max-width:728px;margin:auto;display:grid;gap:10px}
+.row{display:flex;gap:10px;align-items:center;justify-content:center}
+#play{background:var(--blue);border:0;border-radius:40px;min-width:130px;font-size:16px}
+input[type=range]{width:100%;accent-color:var(--blue)}
+.row select{flex:1}
+label{font-size:13px;color:var(--ice);white-space:nowrap}
+</style></head><body>
+<main>
+<header><h1>Pustaka Suara</h1><span class="sig">Aksesdigitalku</span></header>
+<div class="top">
+<label class="open">Buka buku<input id="file" type="file" accept=".epub,.pdf,.docx,.txt,.md,.html,.htm"></label>
+<select id="chap" aria-label="Bab atau halaman"></select>
+</div>
+<p id="msg" role="status"></p>
+<article id="page"></article>
+</main>
+<footer><div class="bar">
+<input id="seek" type="range" min="0" value="0" aria-label="Posisi dalam bab">
+<div class="row"><button id="prev">Mundur</button><button id="play">Putar</button><button id="next">Maju</button></div>
+<div class="row"><select id="lang" aria-label="Bahasa"><option value="auto">Bahasa otomatis</option><option value="id">Indonesia</option><option value="en">English</option></select><select id="voice" aria-label="Suara"></select></div>
+<div class="row"><label for="rate">Kecepatan <b id="rv">1.0×</b></label><input id="rate" type="range" min="0.6" max="2" step="0.1" value="1"></div>
+</div></footer>
+<script src="jszip.min.js"></script>
+<script src="pdf.min.js"></script>
+<script src="pdf.worker.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), synth=window.speechSynthesis;
+let book=[],c=0,i=0,sents=[],playing=false,token=0,key='',lang='id',voices=[],lock=null;
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const say=t=>$('msg').textContent=t;
+
+function split(t){
+  const out=[];
+  (t.replace(/\s+/g,' ').match(/[^.!?…]+[.!?…]*["”’)]*\s*/g)||[]).forEach(s=>{
+    s=s.trim();
+    while(s.length>220){let n=s.lastIndexOf(' ',220);if(n<60)n=220;out.push(s.slice(0,n));s=s.slice(n).trim()}
+    if(s)out.push(s);
+  });
+  return out;
+}
+function detect(t){
+  const n=r=>(t.match(r)||[]).length;
+  return n(/\b(yang|dan|di|ini|itu|dengan|untuk|tidak|dari)\b/gi)>=n(/\b(the|and|of|is|to|in|that|with|was)\b/gi)?'id':'en';
+}
+function loadVoices(){
+  if(!synth)return;
+  const score=v=>(/natural|neural/i.test(v.name)?3:0)+(/google|online|enhanced|premium/i.test(v.name)?2:0);
+  const want=lang==='id'?/^(id|in)([-_]|$)/i:/^en([-_]|$)/i;
+  voices=synth.getVoices().filter(v=>want.test(v.lang)).sort((a,b)=>score(b)-score(a));
+  $('voice').replaceChildren(...voices.map(v=>new Option(v.name+' ('+v.lang+')',v.name)));
+  if(!voices.length)$('voice').add(new Option('Suara belum terpasang',''));
+  const saved=store.get('voice-'+lang);
+  if(voices.some(v=>v.name===saved))$('voice').value=saved;
+}
+function setLang(){
+  const pick=$('lang').value;
+  lang=pick==='auto'?detect(sents.join(' ').slice(0,4000)):pick;
+  loadVoices();
+}
+function show(n,at=0){
+  c=n;$('chap').value=n;sents=split(book[n].text);i=Math.min(at,Math.max(sents.length-1,0));
+  $('page').replaceChildren(...sents.map((s,k)=>{const e=document.createElement('span');e.textContent=s+' ';e.onclick=()=>jump(k);return e}));
+  $('seek').max=Math.max(sents.length-1,0);
+  setLang();mark();
+}
+function mark(){
+  [...$('page').children].forEach((e,k)=>e.classList.toggle('on',k===i));
+  $('seek').value=i;
+  if(key)store.set(key,{c,i});
+  if(playing)$('page').children[i]?.scrollIntoView({block:'center'});
+}
+function speak(){
+  const my=++token;synth.cancel();
+  if(!playing)return;
+  mark();
+  const u=new SpeechSynthesisUtterance(sents[i]);
+  const v=voices.find(v=>v.name===$('voice').value);
+  if(v)u.voice=v;
+  u.lang=v?v.lang:(lang==='id'?'id-ID':'en-US');u.rate=+$('rate').value;
+  u.onend=()=>{
+    if(my!==token)return;
+    if(i<sents.length-1){i++;speak()}
+    else if(c<book.length-1){show(c+1);speak()}
+    else{stop();say('Buku selesai.')}
+  };
+  u.onerror=e=>{if(my===token&&!['interrupted','canceled'].includes(e.error)){stop();say('Suara gagal diputar. Coba pilih suara lain atau buka di Chrome/Edge.')}};
+  synth.speak(u);
+}
+async function play(){
+  if(!synth)return say('Browser ini belum mendukung suara. Buka di Chrome atau Edge.');
+  playing=true;$('play').textContent='Jeda';speak();
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+}
+function stop(){playing=false;token++;synth&&synth.cancel();$('play').textContent='Putar';lock?.release().catch(()=>{});lock=null}
+function jump(k){i=Math.max(0,Math.min(k,sents.length-1));mark();if(playing)speak()}
+
+const parse=(s,type)=>new DOMParser().parseFromString(s,type);
+function htmlText(s){
+  const d=parse(s,'text/html');d.querySelectorAll('script,style,nav').forEach(e=>e.remove());
+  d.querySelectorAll('p,h1,h2,h3,h4,li,div,br').forEach(e=>e.append(' '));
+  return {title:d.querySelector('h1,h2,h3')?.textContent.trim(),text:d.body.textContent.trim()};
+}
+async function readEpub(buf){
+  const z=await JSZip.loadAsync(buf), x=async p=>parse(await z.file(p).async('string'),'application/xml');
+  const opf=(await x('META-INF/container.xml')).querySelector('rootfile').getAttribute('full-path');
+  const d=await x(opf), base=opf.slice(0,opf.lastIndexOf('/')+1), items={};
+  d.querySelectorAll('manifest > item').forEach(e=>items[e.getAttribute('id')]=e.getAttribute('href'));
+  const out=[];
+  for(const r of d.querySelectorAll('spine > itemref')){
+    const f=z.file(base+decodeURIComponent(items[r.getAttribute('idref')]||''));
+    if(!f)continue;
+    const h=htmlText(await f.async('string'));
+    if(h.text)out.push({title:h.title||'Bagian '+(out.length+1),text:h.text});
+  }
+  return out;
+}
+async function readPdf(buf){
+  const pdf=await pdfjsLib.getDocument({data:buf,isEvalSupported:false}).promise, out=[];
+  for(let p=1;p<=pdf.numPages;p++){
+    say('Membaca halaman '+p+' dari '+pdf.numPages+'…');
+    const t=(await (await pdf.getPage(p)).getTextContent()).items.map(x=>x.str+(x.hasEOL?' ':'')).join('').replace(/(\p{L})- (\p{Ll})/gu,'$1$2').trim();
+    if(t)out.push({title:'Halaman '+p,text:t});
+  }
+  return out;
+}
+async function readDocx(buf){
+  const z=await JSZip.loadAsync(buf);
+  const d=parse(await z.file('word/document.xml').async('string'),'application/xml');
+  const text=[...d.getElementsByTagName('w:p')].map(p=>[...p.getElementsByTagName('w:t')].map(t=>t.textContent).join('')).join(' ');
+  return [{title:'Dokumen',text}];
+}
+function setBook(list,name){
+  book=list;key=name?'pos-'+name:'';
+  $('chap').replaceChildren(...book.map((b,k)=>new Option(b.title.slice(0,60),k)));
+  const p=key&&store.get(key);
+  show(p&&book[p.c]?p.c:0,p?p.i:0);
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  stop();say('Membuka '+f.name+'…');
+  try{
+    const ext=f.name.split('.').pop().toLowerCase();
+    let list;
+    if(ext==='epub')list=await readEpub(await f.arrayBuffer());
+    else if(ext==='pdf')list=await readPdf(await f.arrayBuffer());
+    else if(ext==='docx')list=await readDocx(await f.arrayBuffer());
+    else{const s=await f.text();list=[{title:f.name,text:/^html?$/.test(ext)?htmlText(s).text:s}]}
+    if(!list.some(b=>b.text.trim()))return say('Tidak ada teks di file ini. PDF hasil scan perlu diproses OCR dulu.');
+    setBook(list,f.name);say(f.name+' siap diputar.');
+  }catch(err){say('File tidak bisa dibuka. Pastikan tidak rusak atau terkunci (DRM/kata sandi).')}
+  e.target.value='';
+};
+$('play').onclick=()=>playing?(stop()):play();
+$('prev').onclick=()=>jump(i-1);
+$('next').onclick=()=>jump(i+1);
+$('seek').onchange=e=>jump(+e.target.value);
+$('chap').onchange=e=>{show(+e.target.value);if(playing)speak()};
+$('lang').onchange=()=>{setLang();if(playing)speak()};
+$('voice').onchange=e=>{store.set('voice-'+lang,e.target.value);if(playing)speak()};
+$('rate').oninput=e=>$('rv').textContent=(+e.target.value).toFixed(1)+'×';
+$('rate').onchange=()=>{if(playing)speak()};
+if(synth)synth.onvoiceschanged=loadVoices;
+setBook([{title:'Contoh Indonesia',text:'Selamat datang di Pustaka Suara. Ini adalah contoh bacaan dalam bahasa Indonesia. Tekan tombol putar untuk mendengarkan, lalu buka buku Anda sendiri.'},{title:'English sample',text:'Welcome to your audiobook library. This is a short sample in English. Press play to listen, then open a book of your own.'}]);
+</script>
+<script src="native.js"></script></body></html>
